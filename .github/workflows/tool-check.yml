@@ -1,0 +1,66 @@
+name: Tool Check
+
+# The full Gradle check. It replaces Light's pr-check.yml, which has to be switched off once per
+# repo (CLAUDE.md, "Our GitHub workflows"), or SDK PRs get checked twice.
+# - Private repo, where Actions minutes are limited: only PRs that touch SDK or build files
+#   (mostly syncs). Other PRs rely on the local check in /create-pr.
+# - Public repo, where Actions is free: every PR, started by tool-check-public.yml.
+# - Any repo: started by hand, e.g. before submitting to Light.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - sdk/**
+      - plugin/**
+      - builder/**
+      - lint-rules/**
+      - signer/**
+      - trust-format/**
+      - examples/**
+      - gradle/**
+      - gradlew
+      - gradle.properties
+      - "**/*.gradle.kts"
+      - .github/scripts/**
+      - .github/workflows/tool-check*.yml
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      every_pr:
+        description: Set by tool-check-public.yml
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Gradle check
+    # In a public repo tool-check-public.yml covers the PR, so skip it here.
+    if: inputs.every_pr || github.event_name == 'workflow_dispatch' || github.event.repository.private
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Release script tests
+        run: .github/scripts/tests/run.sh
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools'
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - run: ./gradlew check --stacktrace

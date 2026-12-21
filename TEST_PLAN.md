@@ -3,9 +3,8 @@
 Run this before every tool-library submission. Work top to bottom and tick each box.
 If a check fails, write down what you saw next to it and fix it before you submit.
 
-**Where to test:** the LightOS emulator (AVD `Light_Phone_3`). Real-LP3 install isn't
-possible yet (see CLAUDE.md › Build & sideload). Once it is, run sections 3–9 again on
-the phone, especially camera scanning (§4) and in-store scanning (§9).
+**Where to test:** the LightOS emulator (AVD `Light_Phone_3`), then sections 3–9 again on
+a real phone (`/create-apk` installs it over USB; see CLAUDE.md › Build & sideload), especially camera scanning (§4) and in-store scanning (§9).
 
 ---
 
@@ -26,7 +25,7 @@ submission on its own, however well the app works.
       built app still lists `INTERNET` because SDK libraries — okhttp and the scanner's
       Google library — add it; worth a line in your submission notes.)
 - [x] **No leftover template code.** `ToolEntryPoint.kt` is the bare required shell.
-- [x] **Built on the latest Light SDK.** Run `/sync-upstream` shortly before submitting.
+- [x] **Built on the latest Light SDK.** Run `/sync-sdk` shortly before submitting.
 - [x] **At least one screenshot** ready for the Dashboard listing.
 - [x] **Third-party code is credited.** `QrEncoder.kt` carries Nayuki's full MIT notice.
 
@@ -281,7 +280,7 @@ From CLAUDE.md's design constraints and Light's Tool Guidelines.
   `sdk/ui`, not the Wallet, and Light's Authenticator has the same queue. Decide how to
   disclose it in the submission and whether to raise it with Light (Tool Guidelines:
   "clear disclosure of any data that leaves the device").
-- [ ] *Typography:* compare on a real LP3 (the emulator shows Roboto, see CLAUDE.md › Fonts).
+- [ ] *Typography:* compare on a real LP3 (the emulator shows Roboto, see CLAUDE.md › Testing on the emulator).
 
 ## 11. Submit
 

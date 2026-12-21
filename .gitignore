@@ -47,16 +47,21 @@ bin/
 ### Clanker ###
 .claude/*
 !.claude/commands/
-
-### Conductor ###
-# Personal, machine-specific run scripts — never commit. A shared
-# .conductor/settings.toml (no absolute paths) is fine to commit.
-.conductor/settings.local.toml
+!.claude/scripts/
+!.claude/settings.json
 
 ### Python (builder/) ###
 __pycache__/
 *.py[cod]
 .pytest_cache/
 
+### Conductor ###
+# Personal, machine-specific run scripts — never commit. A shared
+# .conductor/settings.toml (no absolute paths) is fine to commit.
+.conductor/settings.local.toml
+
 ### Signing keys ###
 /signer/keys/
+
+### Conductor workspace scratch (e.g. /create-apk output) ###
+.context/
