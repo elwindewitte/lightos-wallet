@@ -95,6 +95,10 @@ allow it). Show the codes on a second screen or on paper.
   - [ ] UPC-A
   - [ ] Code 39
   - [ ] ITF
+- [ ] **The saved number matches the card.** Open each scanned card and compare the number
+      under the code with the one printed on the card, digit by digit. *Fixed 2026-12-21:*
+      a single blurry frame could save a wrong number; barcodes now need 2-3 matching
+      reads. Checked on the emulator with a simulated camera; still to do on a real LP3.
 - [ ] **Unsupported types are ignored:** pointing at a PDF417, Aztec, Data Matrix or
       UPC-E code doesn't capture anything; the scanner keeps looking.
 - [ ] Back (top-left arrow **and** the hardware back key) on the scanner returns to the
