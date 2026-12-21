@@ -1,0 +1,53 @@
+name: Tool Release
+
+# Merging a PR whose title starts with "X.Y.Z:" releases that version: tags the merge commit
+# <tool>-vX.Y.Z and dates the version in CHANGELOG.md on main. Start it by hand with a PR number
+# for a merge it missed. Light's own release.yml releases the SDK, not the tool.
+
+# pull_request_target, so a merged fork PR gets a token that can push too. That's safe only
+# because this checks out main (merged code), never a PR's own branch, and never runs the title.
+on:
+  pull_request_target:
+    types: [closed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Number of a merged PR to release
+        required: true
+
+permissions:
+  contents: write
+  pull-requests: read
+
+jobs:
+  release:
+    name: Tag and date
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ inputs.pr || github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          pr="$(gh api "repos/$REPO/pulls/$PR")"
+          field() { jq -r ".$1 // empty" <<< "$pr"; }
+          if [[ -z "$(field merged_at)" || "$(field base.ref)" != main ]]; then
+            echo "::error::#$PR wasn't merged into main"
+            exit 1
+          fi
+          # The scripts run from a copy: release.sh checks out main as it goes.
+          cp -R .github/tool "$RUNNER_TEMP/tool"
+          TITLE="$(field title)" SHA="$(field merge_commit_sha)" MERGED_AT="$(field merged_at)" \
+            bash "$RUNNER_TEMP/tool/release.sh"

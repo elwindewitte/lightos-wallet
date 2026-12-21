@@ -1,0 +1,23 @@
+name: Tool Check (public)
+
+# Runs tool-check.yml on every PR once the repo is public. In a private repo the job is skipped,
+# which uses no Actions minutes. A separate file because a paths filter can't depend on whether
+# the repo is private.
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# No concurrency here: tool-check.yml's group already uses this workflow's name, and the same
+# group in both would make the run cancel itself.
+
+jobs:
+  check:
+    name: Every PR
+    if: ${{ !github.event.repository.private }}
+    uses: ./.github/workflows/tool-check.yml
+    with:
+      every_pr: true

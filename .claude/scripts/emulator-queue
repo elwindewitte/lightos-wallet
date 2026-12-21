@@ -1,0 +1,471 @@
+#!/usr/bin/env python3
+"""One-at-a-time queue for the shared LightOS emulator.
+
+Every lightos-* Conductor workspace talks to the same emulator (emulator-5554). This keeps
+them from tapping into each other's tests. It runs by itself through two Claude Code hooks
+in .claude/settings.json:
+
+  PreToolUse  `hook-pre`   a Bash command that drives the emulator (adb, gradlew install*/
+                           uploadTool/connected*) takes the emulator if it's free, or is
+                           refused with "you're #N in the queue" if another workspace has it.
+                           Any other tool call by the holder keeps its turn alive.
+  Stop        `hook-stop`  the workspace gives the emulator back when its turn ends, unless
+                           it ran `hold`. If it still has an emulator command running in the
+                           background, the hand-back waits until that command finishes.
+
+Commands for people and agents:
+
+  emulator-queue status          who has it, who's waiting
+  emulator-queue wait [MIN]      queue up and block until it's yours (default: up to 25 min,
+                                 under the 30-min limit on background commands). Agents run
+                                 it with run_in_background so they're woken. If it gives up,
+                                 run it again within 3 min to keep your place.
+  emulator-queue hold [MIN]      keep it past the end of the turn, e.g. while a person tests
+                                 by hand (default 30 min)
+  emulator-queue release         give it back now (and leave the queue)
+  emulator-queue clear           drop the holder and the whole queue (for when it's stuck)
+  emulator-queue test-match CMD  print whether CMD counts as driving the emulator
+
+The owner is the workspace this script lives in, so every session in one workspace counts
+as one, whatever folder the session is in. A holder with no tool calls for HOLDER_IDLE_S and
+no emulator command still running is dropped, so a crashed session can't block everyone.
+A waiter that stops polling is dropped after WAITER_IDLE_S. adb aimed at a device that isn't
+an emulator (`-d`, or `-s`/ANDROID_SERIAL with a phone serial) isn't queued.
+"""
+
+import fcntl
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+STATE_DIR = os.path.expanduser(
+    os.environ.get("LIGHTOS_EMULATOR_QUEUE_DIR", "~/.cache/lightos-emulator-queue")
+)
+STATE_FILE = os.path.join(STATE_DIR, "state.json")
+LOCK_FILE = os.path.join(STATE_DIR, "lock")
+
+HOLDER_IDLE_S = 15 * 60  # no tool calls at all for this long: the session is gone
+BUSY_MAX_S = 60 * 60     # a background emulator command keeps the turn at most this long
+WAITER_IDLE_S = 3 * 60   # a queued agent has this long to start (or restart) `wait`
+POLL_S = 3
+WAIT_DEFAULT_MIN = 25
+
+SCRIPT = ".claude/scripts/emulator-queue"
+
+# The workspace: <workspace>/.claude/scripts/emulator-queue. Overridable for tests.
+OWNER = os.environ.get("LIGHTOS_EMULATOR_QUEUE_OWNER") or os.path.dirname(
+    os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+)
+
+# ---- which commands drive the emulator -------------------------------------------------
+
+READ_ONLY_ADB = {"devices", "version", "help", "start-server"}
+ADB_OPTS_WITH_ARG = {"-s", "-t", "-H", "-P", "-L"}
+PREFIX_CMDS = {"sudo", "command", "env", "exec", "nice", "nohup", "time", "xargs", "builtin"}
+KEYWORDS = {"then", "do", "else", "elif", "if", "while", "until", "!", "{", "}"}
+GRADLE_DEVICE_TASKS = [
+    "installDebug", "installRelease", "installDebugAndroidTest", "uploadTool",
+    "connectedCheck", "connectedAndroidTest", "connectedDebugAndroidTest",
+]
+
+_QUOTED = re.compile(r'"(?:\\.|[^"\\])*"|\'[^\']*\'')
+_HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1[^\n]*\n.*?\n\s*\2(?=\s|$)", re.S)
+_SEGMENT_SPLIT = re.compile(r"\|\||&&|\$\(|[;&|()`\n]")
+_ADB_EXE = re.compile(r"^(?:\S*/)?adb$|^\$\{?ADB\}?$")
+
+
+def is_emulator_serial(serial):
+    return serial.startswith("emulator-") or re.match(r"^(localhost|127\.0\.0\.1):\d+$", serial)
+
+
+def _camel_parts(name):
+    return re.findall(r"[A-Z][a-z0-9]*|[a-z0-9]+", name)
+
+
+def _abbreviates(abbrev, task):
+    """Gradle's camelCase task abbreviations: iD, instD, installD all mean installDebug."""
+    a, t = _camel_parts(abbrev), _camel_parts(task)
+    return 0 < len(a) <= len(t) and all(t[i].lower().startswith(a[i].lower()) for i in range(len(a)))
+
+
+def _adb_drives(args, serial):
+    usb = False
+    i = 0
+    while i < len(args) and args[i].startswith("-"):
+        if args[i] == "-s" and i + 1 < len(args):
+            serial = args[i + 1]
+        elif args[i] == "-d":
+            usb = True
+        elif args[i] == "-e":
+            serial = "emulator-"
+        i += 2 if args[i] in ADB_OPTS_WITH_ARG else 1
+    if usb or (serial and not is_emulator_serial(serial)):
+        return False
+    return i < len(args) and args[i] not in READ_ONLY_ADB
+
+
+def _gradle_drives(args, serial):
+    if serial and not is_emulator_serial(serial):
+        return False
+    for arg in args:
+        if arg.startswith("-"):
+            continue
+        task = arg.split(":")[-1]
+        if any(_abbreviates(task, full) for full in GRADLE_DEVICE_TASKS):
+            return True
+    return False
+
+
+def _segment_drives(tokens):
+    serial = os.environ.get("ANDROID_SERIAL", "")
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tok):
+            if tok.startswith("ANDROID_SERIAL="):
+                serial = tok.split("=", 1)[1]
+            i += 1
+        elif tok in KEYWORDS or tok.startswith("-") and i > 0:
+            i += 1
+        elif tok in PREFIX_CMDS:
+            i += 1
+        elif tok == "timeout":
+            i += 2
+        else:
+            break
+    if i >= len(tokens):
+        return False
+    exe, args = tokens[i], tokens[i + 1:]
+    if _ADB_EXE.match(exe):
+        return _adb_drives(args, serial)
+    if os.path.basename(exe) in ("gradlew", "gradle") or exe == "org.gradle.wrapper.GradleWrapperMain":
+        return _gradle_drives(args, serial)
+    return False
+
+
+def drives_emulator(command):
+    command = _HEREDOC.sub("\n", command)  # heredoc bodies are data, not commands
+
+    nested = []
+
+    def unquote(m):
+        text = m.group(0)
+        inner = text[1:-1]
+        before = command[: m.start()].rstrip()
+        if re.search(r"(?:^|\s)(?:-c|eval)$", before):  # bash -c '...', eval "..."
+            nested.append(inner)
+        if _ADB_EXE.match(inner.strip()):  # "$ADB" or "/path/to/adb" as the executable
+            return inner.strip()
+        return "Q"  # any other quoted text (commit messages, PR bodies) is data
+
+    flat = _QUOTED.sub(unquote, command)
+    if any(drives_emulator(n) for n in nested):
+        return True
+    return any(_segment_drives(seg.split()) for seg in _SEGMENT_SPLIT.split(flat))
+
+
+def _process_drives(cmdline):
+    if "fork-server" in cmdline:  # the shared adb server itself
+        return False
+    if "org.gradle.wrapper.GradleWrapperMain" in cmdline:
+        tail = cmdline.split("org.gradle.wrapper.GradleWrapperMain", 1)[1]
+        return _gradle_drives(tail.split(), os.environ.get("ANDROID_SERIAL", ""))
+    return drives_emulator(cmdline)
+
+
+def owner_busy(owner):
+    """True if a process running in the owner's workspace is still driving the emulator."""
+    try:
+        ps = subprocess.run(["ps", "-Ao", "pid=,command="], capture_output=True, text=True,
+                            timeout=5).stdout
+    except Exception:
+        return False
+    me = os.getpid()
+    pids = []
+    for line in ps.splitlines():
+        pid, _, cmdline = line.strip().partition(" ")
+        if pid.isdigit() and int(pid) != me and _process_drives(cmdline.strip()):
+            pids.append(pid)
+    if not pids:
+        return False
+    try:
+        out = subprocess.run(["lsof", "-a", "-d", "cwd", "-Fn", "-p", ",".join(pids)],
+                             capture_output=True, text=True, timeout=5).stdout
+    except Exception:
+        return False
+    owner = os.path.realpath(owner)
+    for line in out.splitlines():
+        if line.startswith("n"):
+            cwd = os.path.realpath(line[1:])
+            if cwd == owner or cwd.startswith(owner.rstrip("/") + "/"):
+                return True
+    return False
+
+
+# ---- state -----------------------------------------------------------------------------
+
+def label_for(owner):
+    # ~/conductor/workspaces/<repo>/<workspace> -> "<repo>/<workspace>"
+    parts = owner.rstrip("/").split("/")
+    return "/".join(parts[-2:]) if len(parts) >= 2 else owner
+
+
+class State:
+    """state.json under an exclusive flock, so hooks and waiters in many workspaces agree."""
+
+    def __enter__(self):
+        os.makedirs(STATE_DIR, exist_ok=True)
+        self._lock = open(LOCK_FILE, "a+")
+        fcntl.flock(self._lock, fcntl.LOCK_EX)
+        try:
+            with open(STATE_FILE) as f:
+                self.data = json.load(f)
+        except (FileNotFoundError, json.JSONDecodeError):
+            self.data = {}
+        self.data.setdefault("holder", None)
+        self.data.setdefault("queue", [])
+        self._expire(time.time())
+        return self
+
+    def __exit__(self, *exc):
+        tmp = STATE_FILE + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(self.data, f, indent=2)
+        os.replace(tmp, STATE_FILE)
+        fcntl.flock(self._lock, fcntl.LOCK_UN)
+        self._lock.close()
+
+    def _expire(self, now):
+        h = self.data["holder"]
+        if h:
+            held = (h.get("hold_until") or 0) > now
+            done = h.get("pending_release") and not held
+            idle = now > max(h["last"] + HOLDER_IDLE_S, h.get("hold_until") or 0)
+            if done or idle:
+                if now > h["last"] + BUSY_MAX_S or not owner_busy(h["owner"]):
+                    self.data["holder"] = None
+        self.data["queue"] = [w for w in self.data["queue"] if now - w["seen"] < WAITER_IDLE_S]
+
+    @property
+    def holder(self):
+        return self.data["holder"]
+
+    @property
+    def queue(self):
+        return self.data["queue"]
+
+    def position(self, owner):
+        for i, w in enumerate(self.queue):
+            if w["owner"] == owner:
+                return i + 1
+        return None
+
+    def enqueue(self, owner, now):
+        for w in self.queue:
+            if w["owner"] == owner:
+                w["seen"] = now
+                return
+        self.queue.append({"owner": owner, "label": label_for(owner), "since": now, "seen": now})
+
+    def dequeue(self, owner):
+        self.data["queue"] = [w for w in self.queue if w["owner"] != owner]
+
+    def renew(self, owner, now):
+        h = self.holder
+        if h and h["owner"] == owner:
+            h["last"] = now
+            h.pop("pending_release", None)
+            return True
+        return False
+
+    def try_acquire(self, owner, now):
+        """Take or renew the emulator. False (and queued) if someone else has it or is ahead."""
+        if self.renew(owner, now):
+            self.dequeue(owner)
+            return True
+        if self.holder is None and (not self.queue or self.queue[0]["owner"] == owner):
+            self.data["holder"] = {
+                "owner": owner, "label": label_for(owner), "since": now, "last": now,
+                "hold_until": None,
+            }
+            self.dequeue(owner)
+            return True
+        self.enqueue(owner, now)
+        return False
+
+
+def ago(t, now):
+    s = int(now - t)
+    return f"{s}s" if s < 90 else f"{s // 60} min"
+
+
+def describe(st, now, me=None):
+    lines = []
+    h = st.holder
+    if h:
+        you = " (you)" if h["owner"] == me else ""
+        extra = ""
+        if (h.get("hold_until") or 0) > now:
+            extra = f", held for {int((h['hold_until'] - now) // 60) + 1} more min"
+        elif h.get("pending_release"):
+            extra = ", handed back once its background emulator command finishes"
+        lines.append(
+            f"In use by {h['label']}{you}: since {ago(h['since'], now)} ago, "
+            f"last activity {ago(h['last'], now)} ago{extra}."
+        )
+    else:
+        lines.append("Free.")
+    for i, w in enumerate(st.queue):
+        you = " (you)" if w["owner"] == me else ""
+        lines.append(f"  #{i + 1} {w['label']}{you}, waiting {ago(w['since'], now)}")
+    return "\n".join(lines)
+
+
+# ---- hooks -----------------------------------------------------------------------------
+
+def hook_pre():
+    try:
+        event = json.load(sys.stdin)
+    except json.JSONDecodeError:
+        return 0
+    now = time.time()
+    command = (event.get("tool_input") or {}).get("command") or ""
+    if event.get("tool_name") != "Bash" or not drives_emulator(command):
+        # Not an emulator command: if we hold the emulator, this still shows we're working.
+        if os.path.exists(STATE_FILE):
+            with State() as st:
+                st.renew(OWNER, now)
+        return 0
+    with State() as st:
+        if st.try_acquire(OWNER, now):
+            return 0
+        pos = st.position(OWNER)
+        h = st.holder
+        who = f"{h['label']} (last activity {ago(h['last'], now)} ago)" if h else "the queue ahead of you"
+    print(
+        f"The LightOS emulator is in use by {who}; you're #{pos} in the queue. Don't drive it "
+        f"another way. Run `{SCRIPT} wait` with run_in_background: true; it exits when the "
+        f"emulator is yours (then retry this command), or after {WAIT_DEFAULT_MIN} min (then run "
+        f"it again to keep your place). Do other work meanwhile. Another workspace may have "
+        f"installed its own build of your package, so reinstall yours before testing. "
+        f"`{SCRIPT} status` shows the queue.",
+        file=sys.stderr,
+    )
+    return 2
+
+
+def hook_stop():
+    try:
+        json.load(sys.stdin)
+    except json.JSONDecodeError:
+        pass
+    now = time.time()
+    if not os.path.exists(STATE_FILE):
+        return 0
+    with State() as st:
+        h = st.holder
+        if h and h["owner"] == OWNER and not (h.get("hold_until") or 0) > now:
+            if owner_busy(OWNER):
+                h["pending_release"] = True  # _expire hands it back when that command ends
+            else:
+                st.data["holder"] = None
+    return 0
+
+
+# ---- commands --------------------------------------------------------------------------
+
+def parse_minutes(arg, default):
+    if arg is None:
+        return default
+    m = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*(?:m|min)?\s*", arg)
+    if not m or float(m.group(1)) <= 0:
+        raise SystemExit(f"Minutes must be a positive number, like 30 (got {arg!r}).")
+    return float(m.group(1))
+
+
+def cmd_status():
+    with State() as st:
+        print(describe(st, time.time(), OWNER))
+    return 0
+
+
+def cmd_wait(minutes):
+    deadline = time.time() + minutes * 60
+    announced = None
+    while True:
+        now = time.time()
+        with State() as st:
+            if st.try_acquire(OWNER, now):
+                print(f"The LightOS emulator is yours ({label_for(OWNER)}). It's handed back "
+                      f"when your turn ends; `hold` keeps it longer.")
+                return 0
+            pos = st.position(OWNER)
+            if pos != announced:
+                print(describe(st, now, OWNER), flush=True)
+                announced = pos
+            if now > deadline:
+                print(f"Still waiting after {minutes:g} min (#{pos}). Run `{SCRIPT} wait` again "
+                      f"within {WAITER_IDLE_S // 60} min to keep your place.")
+                return 1
+        time.sleep(POLL_S)
+
+
+def cmd_hold(minutes):
+    now = time.time()
+    with State() as st:
+        if not st.try_acquire(OWNER, now):
+            print("Someone else has the emulator; you're queued. Run `wait` first.\n"
+                  + describe(st, now, OWNER))
+            return 1
+        st.holder["hold_until"] = now + minutes * 60
+        print(f"Holding the LightOS emulator for {minutes:g} min (until `release`).")
+    return 0
+
+
+def cmd_release():
+    with State() as st:
+        h = st.holder
+        if h and h["owner"] == OWNER:
+            st.data["holder"] = None
+            print("Released the LightOS emulator.")
+        st.dequeue(OWNER)
+    return 0
+
+
+def cmd_clear():
+    with State() as st:
+        st.data["holder"] = None
+        st.data["queue"] = []
+    print("Cleared the LightOS emulator queue.")
+    return 0
+
+
+def main(argv):
+    cmd = argv[1] if len(argv) > 1 else "status"
+    arg = argv[2] if len(argv) > 2 else None
+    if cmd == "hook-pre":
+        return hook_pre()
+    if cmd == "hook-stop":
+        return hook_stop()
+    if cmd == "test-match":
+        print("yes" if drives_emulator(arg or "") else "no")
+        return 0
+    if cmd == "status":
+        return cmd_status()
+    if cmd == "wait":
+        return cmd_wait(parse_minutes(arg, WAIT_DEFAULT_MIN))
+    if cmd == "hold":
+        return cmd_hold(parse_minutes(arg, 30))
+    if cmd == "release":
+        return cmd_release()
+    if cmd == "clear":
+        return cmd_clear()
+    print(__doc__)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

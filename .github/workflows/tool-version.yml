@@ -1,0 +1,42 @@
+name: Tool Version
+
+# Fails a PR whose version has already shipped, or doesn't match its title or changelog. Reads the
+# title when it runs, so after fixing a title just re-run the job. Not on `edited`: that also
+# fires for every change to the description.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  version:
+    name: Version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Script tests
+        run: git diff --quiet origin/main...HEAD -- .github/tool || bash .github/tool/test.sh
+
+      - name: Check version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          TITLE="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .title)"
+          export TITLE
+          bash .github/tool/check-version.sh
