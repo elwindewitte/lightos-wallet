@@ -4,7 +4,7 @@ What changed in Wallet, newest first. Each version lists what's **New**, what's
 **Improved** and what's **Fixed**; a heading is left out when there's nothing under it.
 Versions follow `versionName` in `tool/lighttool.toml`.
 
-## 1.0.1 — unreleased
+## 1.0.1 — 2026-12-21
 
 ### Improved
 - **Bigger list text.** Card names are the size of LightOS's own lists, such as Notes, with the
