@@ -39,4 +39,4 @@ Build and sideload instructions live in CLAUDE.md, not here.
 - **Disclosure:** the Light SDK's camera scanner uses Google ML Kit barcode scanning, which sends anonymous usage statistics to Google when the phone is online (app ID and version, ML Kit version, language and a per-install ID). No card numbers or images are included.
 
 ## Status
-Version 1.0.0, being submitted to the Light Phone Tool Library.
+Being submitted to the Light Phone Tool Library. See [`CHANGELOG.md`](CHANGELOG.md) for the current version and what's new.

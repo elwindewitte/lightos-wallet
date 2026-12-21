@@ -87,7 +87,7 @@ class SelectCardsScreen(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .padding(start = 1f.gridUnitsAsDp()),
+                        .padding(start = LIST_MARGIN_UNITS.gridUnitsAsDp()),
                 ) {
                     cards.forEach { card ->
                         SelectableCardRow(
@@ -109,8 +109,8 @@ class SelectCardsScreen(
     }
 }
 
-/** Diameter of the checkbox, ≈40px in design units. */
-private const val CHECKBOX_UNITS = 1f
+/** Diameter of the checkbox, in grid units, as LightOS's own lists set it. */
+private const val CHECKBOX_UNITS = 1.2f
 
 /** Ring thickness as a fraction of the checkbox diameter (matches the SDK asset). */
 private const val CHECKBOX_STROKE_FRACTION = 0.1f
@@ -118,8 +118,8 @@ private const val CHECKBOX_STROKE_FRACTION = 0.1f
 /**
  * A card row with a leading checkbox, then the name. Tapping toggles.
  *
- * The checkbox is ≈40px and stays under the Copy line height, so the row matches
- * the plain list rows' spacing.
+ * The checkbox stays under the text's line height, so the row matches the plain list
+ * rows' spacing.
  */
 @Composable
 private fun SelectableCardRow(name: String, checked: Boolean, onToggle: () -> Unit) {
@@ -127,12 +127,12 @@ private fun SelectableCardRow(name: String, checked: Boolean, onToggle: () -> Un
         modifier = Modifier
             .fillMaxWidth()
             .lightClickable(onClick = onToggle)
-            .padding(vertical = 0.75f.gridUnitsAsDp()),
+            .padding(vertical = ROW_PADDING_UNITS.gridUnitsAsDp()),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         CardCheckbox(checked = checked)
         Spacer(modifier = Modifier.width(1f.gridUnitsAsDp()))
-        LightText(text = name, variant = LightTextVariant.Copy)
+        LightText(text = name, variant = LightTextVariant.Heading)
     }
 }
 

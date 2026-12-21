@@ -7,6 +7,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -22,6 +24,8 @@ import com.thelightphone.sdk.ui.LightTheme
 import com.thelightphone.sdk.ui.LightThemeController
 import com.thelightphone.sdk.ui.LightThemeTokens
 import com.thelightphone.wallet.code.CodeType
+import com.thelightphone.wallet.code.ScanConfirmer
+import kotlinx.coroutines.delay
 
 /**
  * A code captured by scanning or manual entry. [name] is already filled in when
@@ -46,6 +50,13 @@ private val WALLET_SCAN_FORMATS = listOf(
     LightBarcodeFormats.ITF,
 )
 
+/**
+ * Pause between reads of the same barcode. Frames come in so fast that back-to-back
+ * reads all see the same blur and agree on the same wrong value; this gives the camera
+ * time to refocus.
+ */
+private const val READ_GAP_MS = 500L
+
 /** Maps a detected [LightBarcodeFormats] constant to the [CodeType] we render it as. */
 private fun codeTypeForFormat(format: Int): CodeType? = when (format) {
     LightBarcodeFormats.QR -> CodeType.QR
@@ -61,7 +72,8 @@ private fun codeTypeForFormat(format: Int): CodeType? = when (format) {
 /**
  * First step of adding a card: point the camera at the card's QR or barcode. The
  * built-in scanner auto-detects the symbology, so there's no "is this a QR or a
- * barcode?" prompt — the detected format maps straight to a [CodeType].
+ * barcode?" prompt — the detected format maps straight to a [CodeType]. Barcodes are
+ * read a few times and only accepted once the reads agree (see [ScanConfirmer]).
  *
  * Returns the captured [ScannedCode] via [goBack]; the caller then asks for a name
  * and saves. Backing out (top-bar or hardware back) returns nothing, cancelling the
@@ -77,6 +89,9 @@ class ScanCardScreen(
     override fun Content() {
         val themeColors by LightThemeController.colors.collectAsState()
         var pendingScan by remember { mutableStateOf<ScannedCode?>(null) }
+        val confirmer = remember { ScanConfirmer() }
+        var reads by remember { mutableIntStateOf(0) }
+        var attempt by remember { mutableIntStateOf(0) }
 
         val onEnterManually: () -> Unit = {
             navigateTo(
@@ -94,20 +109,27 @@ class ScanCardScreen(
                     .fillMaxSize()
                     .background(LightThemeTokens.colors.background),
             ) {
-                LightQrCodeScanner(
-                    title = "Scan card",
-                    formats = WALLET_SCAN_FORMATS,
-                    // onScanned only fires for QR when onScannedBarcode is unset; we use
-                    // the rich callback so every format reports its detected symbology.
-                    onScanned = {},
-                    onScannedBarcode = { scanned ->
-                        codeTypeForFormat(scanned.format)?.let {
-                            pendingScan = ScannedCode(scanned.value, it)
-                        }
-                    },
-                    onBack = { goBack() },
-                    modifier = Modifier.fillMaxSize(),
-                )
+                // The SDK scanner reports only the first frame it decodes and then goes
+                // quiet (its preview stays live). A new key restarts it for another read.
+                key(attempt) {
+                    LightQrCodeScanner(
+                        title = "Scan card",
+                        formats = WALLET_SCAN_FORMATS,
+                        // onScanned only fires for QR when onScannedBarcode is unset; we use
+                        // the rich callback so every format reports its detected symbology.
+                        onScanned = {},
+                        onScannedBarcode = { scanned ->
+                            val type = codeTypeForFormat(scanned.format)
+                            if (type != null && confirmer.confirm(scanned.value, type)) {
+                                pendingScan = ScannedCode(scanned.value, type)
+                            } else {
+                                reads++
+                            }
+                        },
+                        onBack = { goBack() },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
 
                 LightBottomBar(
                     items = listOf(
@@ -116,6 +138,12 @@ class ScanCardScreen(
                     modifier = Modifier.align(Alignment.BottomCenter),
                 )
             }
+        }
+
+        // Not confirmed yet: read again after a pause (see [READ_GAP_MS]).
+        LaunchedEffect(reads) {
+            delay(READ_GAP_MS)
+            attempt = reads
         }
 
         // Pop the scanner (releasing the camera) before the caller pushes the name

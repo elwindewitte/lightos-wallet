@@ -89,19 +89,21 @@ Use the `lightContext` wrapper instead of a raw Context.
   `install-emulator.sh`, then launches the Wallet) — and set LightOS Settings → Allowed Tools → **All Tools**, otherwise
   the Wallet is refused ("unable to request camera permission").
 - Pre-submission checklist: `TEST_PLAN.md`.
+- **Changelog & versions** (as in the `elwindewitte/lightos-tool` template): add a line to
+  `CHANGELOG.md` for every user-visible change, under the top `## X.Y.Z — unreleased` heading.
+  If the top version already shipped, open the next one and raise `versionName` and
+  `versionCode` in `tool/lighttool.toml`. Title the PR that ships it `X.Y.Z: …`, and replace
+  "unreleased" with the merge date (UTC).
 - Mock data: `./scripts/load-mock-cards.sh` replaces every card on the emulator with the 10
   fake Dutch loyalty cards in `scripts/mock-cards.sql` (all 7 code types except ITF, valid
   check digits) and clears recents. Use it before manual testing or screenshots.
 - Sideload: `./scripts/install-emulator.sh` (see the `serverPackage` note below).
-  **This only works against the LightOS emulator (AVD), not a real Light Phone III.**
-- **Installing on real LP3 hardware is currently BLOCKED.** USB debugging / adb install
-  onto the device is not available. Upstream now documents the intended path — the
-  on-device **Tool Manager** over Wi-Fi (Dashboard developer mode → upload the signing-key
-  fingerprint → upload the APK, or `./gradlew :tool:uploadTool -Pdevice.ip=… -Pdevice.token=…`)
-  — see `docs/sideloading/README.md`. But per that doc it is **not yet rolled out to
-  LightOS production builds** (as of 2026-08-25), so until it ships do the full dev loop
-  on the LightOS emulator. Source: https://github.com/orgs/lightphone/discussions/70
-  Re-check `docs/sideloading/` after each `/sync-upstream` in case it has shipped.
+  With a phone plugged in as well, prefix it with `ANDROID_SERIAL=emulator-5554`, or
+  Gradle installs the emulator build on the phone too.
+- **Installing on a real LP3** goes through the on-device **Tool Manager** (LightOS 610+,
+  Dashboard developer mode): upload the signing-key fingerprint, then the APK, or use
+  `./gradlew :tool:uploadTool -Pdevice.ip=… -Pdevice.token=…`. Steps: `docs/sideloading/README.md`.
+  Use the normal build (`serverPackage = "com.lightos"`), not the emulator one.
 - Full-fidelity testing (permissions, service binding) therefore runs on the LightOS
   emulator set up as a system app — see `docs/system_app/`.
 
@@ -226,6 +228,12 @@ is deliberately small for v1 and grows as real cards turn up types we don't yet 
   `value`, `format` as an `Int`, `rawBytes`). Without `onScannedBarcode` it only reports QR.
   ML Kit auto-detects the symbology, so there is **no QR-vs-barcode prompt** — the detected
   format maps straight to a `CodeType`, and unrenderable formats are never enabled.
+  **One read is never trusted for barcodes.** The SDK reports the first frame that decodes,
+  and a blurry one can give a wrong but valid-looking number (two real cards were saved
+  wrong this way). `ScanConfirmer` wants matching reads in a row (QR 1, Code 128 / EAN / UPC
+  2, Code 39 / ITF 3); `ScanCardScreen` restarts the scanner via `key(attempt)` for each
+  one, 500 ms apart so the reads don't all see the same blur. Not covered: a Code 39 partly
+  outside the camera's view can read as a shorter number, consistently.
   (This replaced an earlier fork-only `LightBarcodeScanner` once upstream shipped the
   same capability.)
 
