@@ -262,15 +262,21 @@ private fun EmptyContent(onAdd: () -> Unit) {
     }
 }
 
-/** A single tappable card name in a list. Shared by browse, search and the type picker. */
+/** Space above and below a list row's text, as LightOS's own Notes list sets it. */
+internal const val ROW_PADDING_UNITS = 0.5f
+
+/**
+ * A single tappable card name in a list, sized like LightOS's own lists (Notes).
+ * Shared by browse, search and the type picker.
+ */
 @Composable
 internal fun CardRow(name: String, onClick: () -> Unit) {
     LightText(
         text = name,
-        variant = LightTextVariant.Copy,
+        variant = LightTextVariant.Heading,
         modifier = Modifier
             .fillMaxWidth()
             .lightClickable(onClick = onClick)
-            .padding(vertical = 0.75f.gridUnitsAsDp()),
+            .padding(vertical = ROW_PADDING_UNITS.gridUnitsAsDp()),
     )
 }
