@@ -211,7 +211,7 @@ private fun BrowseContent(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .padding(start = 1f.gridUnitsAsDp(), top = 1f.gridUnitsAsDp()),
+                .padding(start = LIST_MARGIN_UNITS.gridUnitsAsDp(), top = 1f.gridUnitsAsDp()),
         ) {
             cards.forEach { card ->
                 CardRow(name = card.name, onClick = { onOpen(card) })
@@ -261,6 +261,12 @@ private fun EmptyContent(onAdd: () -> Unit) {
         LightBottomBar(items = listOf(LightBarButton.Text(text = "ADD", onClick = onAdd)))
     }
 }
+
+/**
+ * Left margin of a list, as LightOS's own lists set it. Search results keep 1 unit
+ * instead, to line up with the search field.
+ */
+internal const val LIST_MARGIN_UNITS = 2f
 
 /** Space above and below a list row's text, as LightOS's own Notes list sets it. */
 internal const val ROW_PADDING_UNITS = 0.5f

@@ -89,6 +89,11 @@ Use the `lightContext` wrapper instead of a raw Context.
   `install-emulator.sh`, then launches the Wallet) — and set LightOS Settings → Allowed Tools → **All Tools**, otherwise
   the Wallet is refused ("unable to request camera permission").
 - Pre-submission checklist: `TEST_PLAN.md`.
+- **Changelog & versions** (as in the `elwindewitte/lightos-tool` template): add a line to
+  `CHANGELOG.md` for every user-visible change, under the top `## X.Y.Z — unreleased` heading.
+  If the top version already shipped, open the next one and raise `versionName` and
+  `versionCode` in `tool/lighttool.toml`. Title the PR that ships it `X.Y.Z: …`, and replace
+  "unreleased" with the merge date (UTC).
 - Mock data: `./scripts/load-mock-cards.sh` replaces every card on the emulator with the 10
   fake Dutch loyalty cards in `scripts/mock-cards.sql` (all 7 code types except ITF, valid
   check digits) and clears recents. Use it before manual testing or screenshots.

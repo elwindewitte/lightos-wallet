@@ -87,7 +87,7 @@ class SelectCardsScreen(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .padding(start = 1f.gridUnitsAsDp()),
+                        .padding(start = LIST_MARGIN_UNITS.gridUnitsAsDp()),
                 ) {
                     cards.forEach { card ->
                         SelectableCardRow(
