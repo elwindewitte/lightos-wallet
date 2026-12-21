@@ -51,6 +51,8 @@ class EnterCodeScreen(
                 state = viewModel.textState,
                 keyboardOptionsFlow = keyboardOptionsFlow,
                 submitLabel = "NEXT",
+                // Codes can be case-sensitive, so never change what was typed.
+                autoCapitalize = false,
                 onSubmit = { result ->
                     val code = result.toString().trim()
                     if (code.isNotEmpty()) {
